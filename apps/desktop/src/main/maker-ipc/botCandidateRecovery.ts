@@ -242,6 +242,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   if (isModelGroupConnectionOutOfCredit(signals)
     || accountUsageLimit || signals.codexErrorInfo === 'usageLimitExceeded'
     || matchesDeterministicUsageExhaustionText(message)
+    || isAccountUsageLimitReachedText(message)
     || PROVIDER_QUOTA_REASONS.has(reason) || ['provider_auth_or_access', 'acp-auth-required'].includes(reason)
     || ['authentication_failed', 'authentication_error', 'billing_error', 'account_on_hold'].includes(tag)
     || signals.errorStatus === 401

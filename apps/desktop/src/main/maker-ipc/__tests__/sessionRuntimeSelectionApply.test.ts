@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, type Catalog, type CatalogModel } from '@cindy/model-providers';
+import type { Effort } from '@cindy/maker-core';
 import {
   getActiveCatalog, getActiveCatalogWithCodexModels, setActiveCatalog, setDiscoveredCodexModels,
 } from '../../maker-host/active-catalog.js';
@@ -179,5 +180,117 @@ describe('Pi account-pool model window selection', () => {
     await expect(fixture.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
     expect(fixture.live.setModel).not.toHaveBeenCalled();
     expect(fixture.closeSession).not.toHaveBeenCalled();
+  });
+});
+
+const deadlockFixture = (config: {
+  rowEffort: string;
+  targetEfforts: Effort[];
+  errorStateHolding?: boolean;
+}) => {
+  const id = 'pi-usage-limit-deadlock';
+  const row = { id, status: 'active', agentKind: 'pi', sdkSessionId: 'native-history',
+    model: 'deadlock-current', providerId: 'openai', contextTokens: 100_000,
+    contextWindow: 128_000, fastMode: false, effort: config.rowEffort, remoteHostId: null,
+    lastTurnEndedAt: 1_797_000_000_000, scheduledModelBaseline: null, agentDeviceId: null };
+  const catalog = structuredClone(BUNDLED_CATALOG);
+  const openai = catalog.providers.find(provider => provider.id === 'openai')!;
+  (openai as { connected?: boolean }).connected = true;
+  openai.models.pi = [
+    { id: 'deadlock-current', name: 'Current', contextWindow: 128_000,
+      contextWindowVerified: true, efforts: [], defaultEffort: null, piApi: 'openai-responses' },
+    { id: 'deadlock-target', name: 'Target', contextWindow: 128_000,
+      contextWindowVerified: true, efforts: config.targetEfforts, defaultEffort: config.targetEfforts[0] ?? null,
+      piApi: 'openai-responses' },
+  ];
+  setActiveCatalog(catalog, { authorityCatalog: catalog });
+  const live = {
+    id, agentKind: 'pi', model: 'deadlock-current', isTurnRunning: () => false,
+    getUsageSnapshot: () => ({ contextTokens: row.contextTokens, contextWindow: row.contextWindow }),
+    previewModelSwitch: vi.fn(async () => ({ action: 'hot' as const, targetContextWindow: 128_000,
+      windowVerified: false, reason: 'deadlock fixture' })),
+    setModel: vi.fn(async (model: string) => { live.model = model; }),
+    setEffort: vi.fn(), setFastMode: vi.fn(),
+  };
+  const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+  const coordinatorState = { errorHolding: config.errorStateHolding ?? false };
+  const releaseErrorHold = vi.fn(() => coordinatorState.errorHolding);
+  const select = createHandleSetModel(() => ({
+    maker: { getSession: () => live, getSessionMeta: async () => row, closeSession: vi.fn() },
+    agentSwitchPending: createPendingAgentSwitchRegistry(), agentSwitchDeps: {}, log,
+    assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
+    captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+    getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false,
+    getCodexProxyAuthInjectionState: () => null,
+    readStoredSessionContextWindowBudget: async () => null,
+    resolveConfiguredContextWindow: () => 128_000,
+    getDesktopProviderService: () => ({ listProviders: async () => catalog.providers }),
+    localModelWindowSwitchErrorCode: (code: string) => code,
+    clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
+    getPendingCredentialSwitchTarget: vi.fn(), recordSessionContextSnapshot: vi.fn(async () => {}),
+    rehydrateColdPiRuntimeForWindowVerification: vi.fn(async () => {}),
+    contextOverflowRolloverHolder: { prepareModelWindowSwitch: vi.fn(async () => 'not-needed' as const) },
+    persistSessionFields: async (_id: string, patch: object) => { Object.assign(row, patch); },
+    updateScheduledPreference: vi.fn(async () => {}), broadcastSessionPatched: vi.fn(),
+    broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+    reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+    agentInputCoordinatorHolder: { refreshQueuedRoute: vi.fn(), releaseErrorHoldForUserAction: releaseErrorHold },
+  } as unknown as SessionRuntimeSelectionPorts));
+  setCurrentDbClient({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } } as never, 'fixture-owner');
+  setSessionProvider(id, 'openai');
+  return { row, live, log, releaseErrorHold, coordinatorState,
+    apply: (selection?: { effort: unknown; fastMode?: boolean },
+      options: { source?: 'user'; applyingUserSelectionOnSend?: boolean } = {}) =>
+      select(id, 'deadlock-target', 'openai', undefined, selection,
+        { source: options.source ?? 'user', applyingUserSelectionOnSend: options.applyingUserSelectionOnSend ?? true }) };
+};
+
+describe('429 usage-limit deadlock regressions (setModel)', () => {
+  afterEach(() => {
+    clearCurrentDbClient();
+    clearSessionProvider('pi-usage-limit-deadlock');
+    clearSessionRuntimeControlState('pi-usage-limit-deadlock');
+    setDiscoveredCodexModels([]);
+    setActiveCatalog(BUNDLED_CATALOG);
+  });
+
+  it('attaches a route to a pi session whose effort is empty instead of rejecting the selection', async () => {
+    const fixture = deadlockFixture({ rowEffort: '', targetEfforts: [] });
+    await expect(fixture.apply({ effort: '', fastMode: false }))
+      .resolves.toMatchObject({ deferred: false });
+    expect(fixture.live.setModel).toHaveBeenCalledWith('deadlock-target', expect.objectContaining({ providerId: 'openai' }));
+  });
+
+  it('normalizes a stored high effort to null when the target model has no thinking levels', async () => {
+    const fixture = deadlockFixture({ rowEffort: 'high', targetEfforts: [] });
+    await expect(fixture.apply({ effort: 'high', fastMode: false }))
+      .resolves.toMatchObject({ deferred: false });
+    expect(fixture.live.setModel).toHaveBeenCalledWith('deadlock-target', expect.objectContaining({ providerId: 'openai' }));
+    expect(fixture.row.effort).toBe('');
+  });
+
+  it('auto-clears an unsupported effort when the target model has no matching thinking level', async () => {
+    const fixture = deadlockFixture({ rowEffort: 'high', targetEfforts: ['medium'] });
+    await expect(fixture.apply({ effort: 'high', fastMode: false }))
+      .resolves.toMatchObject({ deferred: false });
+    expect(fixture.live.setModel).toHaveBeenCalledWith('deadlock-target', expect.objectContaining({ providerId: 'openai' }));
+    expect(fixture.row.effort).toBe('medium');
+  });
+
+  it('applies a user model switch immediately while the error state holds the queue', async () => {
+    const fixture = deadlockFixture({ rowEffort: 'high', targetEfforts: ['high'], errorStateHolding: true });
+    const result = await fixture.apply({ effort: 'high', fastMode: false },
+      { applyingUserSelectionOnSend: false });
+    expect(result).toMatchObject({ deferred: false });
+    expect(fixture.live.setModel).toHaveBeenCalledWith('deadlock-target', expect.objectContaining({ providerId: 'openai' }));
+    expect(fixture.releaseErrorHold).toHaveBeenCalled();
+  });
+
+  it('still stages the switch for the next send outside an error state', async () => {
+    const fixture = deadlockFixture({ rowEffort: 'high', targetEfforts: ['high'] });
+    const result = await fixture.apply({ effort: 'high', fastMode: false },
+      { applyingUserSelectionOnSend: false });
+    expect(result).toMatchObject({ deferred: true, pendingUntilSend: true });
+    expect(fixture.live.setModel).not.toHaveBeenCalled();
   });
 });

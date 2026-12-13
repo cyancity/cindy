@@ -26916,6 +26916,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     captureSharedTaskSettingGuard,
     registerPendingCredentialSwitchForSession,
     agentInputCoordinatorHolder,
+    cancelUsageLimitAutoResumeTimer: (sessionId: string) => usageLimitAutoResume.noteUserAction(sessionId),
     getSessionDbAgentKind,
     broadcastSessionPatched,
     persistSessionFields,

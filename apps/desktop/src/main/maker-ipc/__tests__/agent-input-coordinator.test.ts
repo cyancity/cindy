@@ -707,6 +707,32 @@ describe('task action dispatch authorization', () => {
   });
 });
 
+const LIMIT_SIGNALS = { sdkError: 'rate_limit', usageResetAt: 5_000_000 };
+
+describe('429 usage-limit deadlock (coordinator)', () => {
+  it('releases the queued follow-up once on user action and waits again on a second limit', async () => {
+    const h = createHarness(), sid = 'usage-limit-continue-deadlock';
+    h.coordinator.enqueue(sid, makeItem('head', 'first turn'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    h.coordinator.enqueue(sid, makeItem('follow', 'second turn'));
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', "You've hit your session limit", LIMIT_SIGNALS);
+    await flush();
+    expect(['active-turn', 'queue-head']).toContain(h.coordinator.getProjection(sid).recovery?.kind);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.releaseErrorHoldForUserAction(sid)).toBe(true);
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(2));
+    expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+    expect(h.coordinator.getProjection(sid).usageLimitWait).toBeNull();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', "You've hit your session limit", LIMIT_SIGNALS);
+    await flush();
+    expect(['active-turn', 'queue-head']).toContain(h.coordinator.getProjection(sid).recovery?.kind);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('trusted owner queue edits', () => {
   const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
   const start = registerSource.indexOf('  function stampQueuedEditProvenance(');
@@ -24303,6 +24329,7 @@ describe('provider group computer switch hold', () => {
     h.coordinator.setProviderGroupSendReconnect(sid, { attempt: 2, maxAttempts: 5 });
     expect(latestProjection(h.projections).autoResumePending).toBeUndefined();
   });
+
 });
 
 

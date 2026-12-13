@@ -136,7 +136,8 @@ export interface SessionRuntimeSelectionPorts {
   getPendingCredentialSwitchTarget: (sessionId: string) => PendingCredentialSwitchTarget | undefined;
   captureSharedTaskSettingGuard: (sessionId: string) => ReturnType<typeof createSharedTaskSettingGuard>;
   registerPendingCredentialSwitchForSession: (sessionId: string, target: PendingCredentialSwitchTarget) => Promise<void>;
-  agentInputCoordinatorHolder: Pick<AgentInputCoordinator, 'refreshQueuedRoute'> | null;
+  agentInputCoordinatorHolder: Pick<AgentInputCoordinator, 'refreshQueuedRoute' | 'releaseErrorHoldForUserAction'> | null;
+  cancelUsageLimitAutoResumeTimer?: (sessionId: string) => void;
   getSessionDbAgentKind: typeof import('../messagePersistBroadcaster.desktop.js').getSessionDbAgentKind;
   broadcastSessionPatched: typeof import('../localDb/ipc/sessions.js').broadcastSessionPatched;
   persistSessionFields: typeof import('../localDb/ipc/sessions.js').persistSessionFields;
@@ -214,6 +215,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       captureSharedTaskSettingGuard,
       registerPendingCredentialSwitchForSession,
       agentInputCoordinatorHolder,
+      cancelUsageLimitAutoResumeTimer,
       getSessionDbAgentKind,
       broadcastSessionPatched,
       persistSessionFields,
@@ -267,13 +269,17 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
     if (selectionThinking !== undefined && typeof selectionThinking !== 'boolean') {
       delete (selection as { thinking?: unknown }).thinking;
     }
+    if (selectionEffort === '') {
+      (selection as { effort?: unknown }).effort = null;
+    }
+    const effectiveSelectionEffort = selectionEffort === '' ? null : selectionEffort;
     if (
       selection !== undefined &&
       (selection === null ||
         typeof selection !== 'object' ||
         Array.isArray(selection) ||
-        (!isSupportedRuntimeEffort(selectionEffort) &&
-          selectionEffort !== null) ||
+        (!isSupportedRuntimeEffort(effectiveSelectionEffort) &&
+          effectiveSelectionEffort !== null) ||
         (typeof (selection as { fastMode?: unknown }).fastMode !== 'boolean' &&
           (selection as { fastMode?: unknown }).fastMode !== 'ultrafast'))
     ) {
@@ -295,6 +301,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
     }
     let atomicSelection = selection as
       { effort: SessionRuntimeProfile['effort']; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true } | undefined;
+    let effortAutoNormalized = false;
     const credentialSelectionAxes = internalOptions.credentialSelectionAxes ?? {
       effort: atomicSelection !== undefined && internalOptions.configStaged !== true,
       fastMode: atomicSelection !== undefined && internalOptions.configStaged !== true,
@@ -693,7 +700,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             `model "${model}" is unavailable from provider "${actualProviderId ?? 'default'}"`,
           );
         }
-        const axes = resolveSessionRuntimeAxes({
+        let axes = resolveSessionRuntimeAxes({
           model: catalogModel,
           effort: atomicSelection.effort,
           fastMode: atomicSelection.fastMode,
@@ -705,6 +712,19 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             internalOptions.fastExplicit === true,
           allowFixedEffortPlaceholder: internalOptions.source === 'user',
         });
+        if (!axes.ok && axes.reason === 'effort-unavailable' && internalOptions.source === 'user') {
+          effortAutoNormalized = true;
+          axes = resolveSessionRuntimeAxes({
+            model: catalogModel,
+            effort: null,
+            fastMode: atomicSelection.fastMode,
+            effortExplicit: false,
+            fastExplicit:
+              (internalOptions.source === 'user' && internalOptions.configStaged !== true) ||
+              internalOptions.fastExplicit === true,
+            allowFixedEffortPlaceholder: internalOptions.source === 'user',
+          });
+        }
         if (!axes.ok && axes.reason === 'effort-unavailable') {
           throwIpcError(
             'INVALID_PARAMS',
@@ -714,6 +734,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (!axes.ok) {
           throwIpcError('INVALID_PARAMS', `Fast is unavailable for model "${model}"`);
         }
+        if (atomicSelection.effort !== null && axes.effort === null) effortAutoNormalized = true;
         const retainedThinking = atomicSelection.thinking;
         atomicSelection = {
           effort: axes.effort,
@@ -721,7 +742,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ...(retainedThinking !== undefined ? { thinking: retainedThinking } : {}),
         };
       }
-      if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&
+      const errorHoldReleased = internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend
+        && !isSessionInTurn(sessionId)
+        && agentInputCoordinatorHolder?.releaseErrorHoldForUserAction(sessionId) === true;
+      if (errorHoldReleased) cancelUsageLimitAutoResumeTimer?.(sessionId);
+      if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend && !errorHoldReleased &&
           (!runtimeStatus.remoteHostId || canStageArchivedSelection)) {
         if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
         assertRuntimeOwnerCurrent();
@@ -845,6 +870,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             ? currentProviderId : normalizeSessionProviderId(effectiveProviderId) ?? null,
         };
       };
+      if (internalOptions.deferWhileRunning && !isSessionInTurn(sessionId)
+        && agentInputCoordinatorHolder?.releaseErrorHoldForUserAction(sessionId) === true) {
+        cancelUsageLimitAutoResumeTimer?.(sessionId);
+      }
       if (runtimeStatus.remoteHostId && isSessionInTurn(sessionId)) {
         return deferLockedSelection();
       }
@@ -1721,8 +1750,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             );
           }
           if (atomicSelection) {
-            if (atomicSelection.effort !== null) {
-              patch.effort = atomicSelection.effort;
+            if (atomicSelection.effort !== null || effortAutoNormalized) {
+              patch.effort = atomicSelection.effort ?? '';
             }
             patch.fastMode = atomicSelection.fastMode;
           }

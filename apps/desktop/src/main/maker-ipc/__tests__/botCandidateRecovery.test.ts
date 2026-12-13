@@ -596,6 +596,8 @@ describe('model group failure handling', () => {
     ['a provider permission denial', { sdkError: 'permission_error', errorStatus: 403 }, 'model'],
     ['a malformed request', { reason: 'turn-failed', errorStatus: 422 }, null],
     ['an unknown control failure', { reason: 'user-cancelled' }, null],
+    ['a usage_limit_reached code text', { message: 'usage_limit_reached' }, 'connection'],
+    ['a usage limit reached sentence', { message: 'You have hit your usage limit. usage_limit_reached' }, 'connection'],
   ] as const)('sorts %s', (_name, signals, scope) => {
     expect(modelGroupFailureScope(signals as never)).toBe(scope);
   });
@@ -675,6 +677,15 @@ describe('model group failure handling', () => {
     if (progress) expect(h.noteProgress()).toBe(true);
     await h.fail(signals, true);
     expect(h.resume).toHaveBeenCalledTimes(expectedSends);
+  });
+
+  it('switches only the exhausted source on usage_limit_reached text', async () => {
+    const h = groupHarness();
+    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched' });
+    expect(await h.fail({ message: 'usage_limit_reached' })).toMatchObject({
+      requireRouteChange: true, recovery: { retrySameSource: false, accountUnavailable: true },
+    });
+    expect(h.resume).toHaveBeenCalledOnce();
   });
 
   it('observes retry budget and immediate source switch without changing the recovery', async () => {

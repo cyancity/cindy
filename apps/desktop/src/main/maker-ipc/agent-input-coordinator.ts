@@ -9702,6 +9702,31 @@ export class AgentInputCoordinator {
     return this.getProjection(sessionId);
   }
 
+  releaseErrorHoldForUserAction(sessionId: string): boolean {
+    const state = this.states.get(sessionId);
+    if (!state || state.activeTurn !== null) return false;
+    const recovery = state.recovery;
+    if (!recovery) return false;
+    const usageWaiting = Boolean(state.usageLimitWait && state.usageLimitWait.recovery === recovery);
+    const accountLimited = this.accountLimitRecoveries.has(recovery);
+    if (recovery.kind !== 'queue-head' && !usageWaiting && !accountLimited) return false;
+    this.cancelPreparedAutoResume(sessionId, state);
+    if (state.networkRecoveryWait?.recovery === recovery) state.networkRecoveryWait = null;
+    state.usageLimitWait = null;
+    state.providerGroupSwitchHold = null;
+    state.autoResumePending = null;
+    state.autoResumeAttemptToken = null;
+    state.error = null;
+    clearErrorProjectionSignals(state);
+    state.stickyError = null;
+    state.recovery = null;
+    this.accountLimitRecoveries.delete(recovery);
+    this.noteUserAction(sessionId);
+    this.emit(sessionId);
+    this.scheduleDrain(sessionId, 'user-action-release-error-hold');
+    return true;
+  }
+
   promoteUsageLimitCandidateToNetworkRecovery(sessionId: string, usageToken: number): number | null {
     const state = this.states.get(sessionId);
     if (
