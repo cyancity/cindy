@@ -56,7 +56,7 @@ export interface ModelGroupHandlersPorts {
   markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
   readSessionModelChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
-  saveDeferredRouteChoice?(sessionId: string, selection: ModelGroupSelection, options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>): Promise<void>;
+  saveDeferredRouteChoice?(sessionId: string, selection: ModelGroupSelection, options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>): Promise<void | 'applied'>;
   cancelDeferredRouteChoice?(sessionId: string, beforeMutation?: () => Promise<void>): Promise<boolean>;
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   routeNotePorts: ModelGroupRouteNotePorts;
@@ -259,7 +259,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           if (!findModelGroupRoute(readModelGroupsConfigForSelected(), selection)) {
             throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route no longer exists');
           }
-          await ports.saveDeferredRouteChoice!(sessionId, selection, deferredChoice);
+          if (await ports.saveDeferredRouteChoice!(sessionId, selection, deferredChoice) === 'applied') return;
           return { deferred: true as const };
         }).catch((err: unknown) => {
           log.warn('deferred route choice refused', { sessionId, code: isIpcError(err) ? err.code : undefined });

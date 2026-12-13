@@ -9,7 +9,10 @@ import {
   type UsageLimitAutoResumeDeps,
 } from '../usageLimitAutoResume';
 import { readTurnUsageResetAt } from '../../goal-host/usageLimit';
-import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../../shared/agentInputQueue';
+import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
+import { CONTINUE_AFTER_ERROR_PROMPT } from '../../../shared/interruptedTurn';
+import { ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy';
+import { AgentInputCoordinator } from '../agent-input-coordinator.desktop';
 import type { ProviderView } from '@cindy/model-providers';
 import { resolveSessionUsageReset, type SessionUsageRoute, type SessionUsageResetDeps } from '../sessionUsageReset';
 import { createAutomaticContinueEligibility } from '../automaticContinueEligibility';
@@ -539,5 +542,107 @@ describe('Gemini paid input tokens per minute (#11719)', () => {
     h.timers[0]!.fn();
     await h.flush();
     expect(h.deps.continueSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('429 usage-limit deadlock (coordinator)', () => {
+  const flush = async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  };
+  const makeItem = (clientId: string, text: string): AgentInputQueuedMessage => ({
+    clientId, text, persistedContent: text, model: 'claude-opus-4-7', effort: 'medium',
+    permissionMode: 'default', workingDir: '/repo',
+    chatMessage: { role: 'user', content: text, clientId },
+    createOpts: { agentKind: 'claude-code', model: 'claude-opus-4-7', workingDir: '/repo' },
+  });
+  const createCoordinatorHarness = () => {
+    let running = false;
+    const onUserAction = vi.fn();
+    const onUsageLimitedTurnError = vi.fn();
+    const sendToAgent = vi.fn<ConstructorParameters<typeof AgentInputCoordinator>[0]['sendToAgent']>(
+      async (_sid, _msg, _opts, sendOpts) => {
+        await sendOpts?.persistUserMessage?.onPersisted?.(sendOpts.signal);
+        running = true;
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+    );
+    const coordinator = new AgentInputCoordinator({
+      emitProjection: () => {},
+      isTurnRunning: () => running,
+      hasPendingInteraction: () => false,
+      getAgentKind: () => 'claude-code',
+      getSdkSessionId: async () => 'sdk-session',
+      createUserMessage: async () => ({}) as never,
+      touchUserSend: async () => undefined,
+      sendToAgent,
+      steerToAgent: async () => {},
+      abortSession: async () => {},
+      onUserAction,
+      onUsageLimitedTurnError,
+    });
+    return { coordinator, sendToAgent, onUserAction, onUsageLimitedTurnError, setRunning: (next: boolean) => { running = next; } };
+  };
+
+  it.each(['continue', 'switch'] as const)('retries once on %s and waits again on the next 429', async action => {
+    const h = createCoordinatorHarness();
+    const sid = 'usage-limit-continue-deadlock';
+    const timers: Array<() => void> = [];
+    const clearTimer = vi.fn();
+    const guard = new UsageLimitAutoResume({
+      now: () => 1_000_000, random: () => 0,
+      setTimer: fn => { timers.push(fn); return fn; }, clearTimer,
+      isEligible: async () => true, resolveResetAt: async () => 5_000_000,
+      arm: (id, token, at) => h.coordinator.armUsageLimitWait(id, token, at),
+      isCurrent: (id, token) => h.coordinator.isUsageLimitWaitCurrent(id, token),
+      cancel: (id, token) => { h.coordinator.cancelUsageLimitWait(id, token); },
+      continueSession: (id, token, info) => h.coordinator.continueAfterUsageLimitReset(id, token, info),
+      log: () => {},
+    });
+    h.onUserAction.mockImplementation(id => guard.noteUserAction(id));
+    h.onUsageLimitedTurnError.mockImplementation((id, signals, _item, token) => guard.onTurnError(id, signals, token));
+    h.sendToAgent.mockRejectedValue(new ProviderGroupUsageLimitError({ resetAtMs: 5_000_000 }));
+    try {
+      h.coordinator.enqueue(sid, makeItem('head', 'first turn'));
+      await flush();
+      expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('queue-head');
+      expect(h.coordinator.getProjection(sid).usageLimitWait).not.toBeNull();
+      expect(timers).toHaveLength(1);
+      if (action === 'continue') h.coordinator.enqueue(sid, makeItem('continue', CONTINUE_AFTER_ERROR_PROMPT));
+      else h.coordinator.captureErrorHoldRelease(sid)!();
+      await flush();
+      expect(clearTimer).toHaveBeenCalledWith(timers[0]);
+      expect(timers).toHaveLength(2);
+      expect(h.coordinator.getProjection(sid).usageLimitWait).not.toBeNull();
+      timers[0]!();
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1]?.[3].persistUserMessage?.clientId).toBe('head');
+    } finally {
+      guard.dispose();
+    }
+  });
+
+  it('only releases a live wait on an interrupted turn and never a replaced recovery', async () => {
+    const h = createCoordinatorHarness(), sid = 'usage-limit-active';
+    h.coordinator.enqueue(sid, makeItem('head', 'first turn'));
+    await flush();
+    h.coordinator.enqueue(sid, makeItem('follow', 'second turn'));
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', "You've hit your session limit", { sdkError: 'rate_limit', usageResetAt: 5_000_000 });
+    await flush();
+    expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('active-turn');
+    expect(h.coordinator.captureErrorHoldRelease(sid)).toBeUndefined();
+    const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+    expect(h.coordinator.armUsageLimitWait(sid, token, 5_000_000)).toBe(true);
+    const release = h.coordinator.captureErrorHoldRelease(sid)!;
+    const lease = h.coordinator.leaseUsageLimitRecovery(sid, token)!;
+    h.coordinator.rearmUsageLimitWait(sid, lease, 6_000_000);
+    release();
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    h.coordinator.captureErrorHoldRelease(sid)!();
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.coordinator.getProjection(sid).usageLimitWait).toBeNull();
   });
 });

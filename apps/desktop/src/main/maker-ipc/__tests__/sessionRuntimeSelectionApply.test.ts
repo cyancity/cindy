@@ -234,7 +234,7 @@ const deadlockFixture = (config: {
     updateScheduledPreference: vi.fn(async () => {}), broadcastSessionPatched: vi.fn(),
     broadcastSessionRuntimeProjection: vi.fn(async () => {}),
     reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
-    agentInputCoordinatorHolder: { refreshQueuedRoute: vi.fn(), releaseErrorHoldForUserAction: releaseErrorHold },
+    agentInputCoordinatorHolder: { refreshQueuedRoute: vi.fn(), captureErrorHoldRelease: () => coordinatorState.errorHolding ? releaseErrorHold : undefined },
   } as unknown as SessionRuntimeSelectionPorts));
   setCurrentDbClient({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } } as never, 'fixture-owner');
   setSessionProvider(id, 'openai');
@@ -269,12 +269,10 @@ describe('429 usage-limit deadlock regressions (setModel)', () => {
     expect(fixture.row.effort).toBe('');
   });
 
-  it('auto-clears an unsupported effort when the target model has no matching thinking level', async () => {
+  it('keeps rejecting an unavailable explicit level on a model with thinking levels', async () => {
     const fixture = deadlockFixture({ rowEffort: 'high', targetEfforts: ['medium'] });
-    await expect(fixture.apply({ effort: 'high', fastMode: false }))
-      .resolves.toMatchObject({ deferred: false });
-    expect(fixture.live.setModel).toHaveBeenCalledWith('deadlock-target', expect.objectContaining({ providerId: 'openai' }));
-    expect(fixture.row.effort).toBe('medium');
+    await expect(fixture.apply({ effort: 'high', fastMode: false })).rejects.toThrow(/unavailable/);
+    expect(fixture.live.setModel).not.toHaveBeenCalled();
   });
 
   it('applies a user model switch immediately while the error state holds the queue', async () => {
@@ -283,7 +281,24 @@ describe('429 usage-limit deadlock regressions (setModel)', () => {
       { applyingUserSelectionOnSend: false });
     expect(result).toMatchObject({ deferred: false });
     expect(fixture.live.setModel).toHaveBeenCalledWith('deadlock-target', expect.objectContaining({ providerId: 'openai' }));
-    expect(fixture.releaseErrorHold).toHaveBeenCalled();
+    expect(fixture.releaseErrorHold).toHaveBeenCalledOnce();
+    expect(fixture.live.setModel).toHaveBeenCalledBefore(fixture.releaseErrorHold);
+  });
+
+  it('does not drain the old route when switching fails', async () => {
+    const fixture = deadlockFixture({ rowEffort: 'high', targetEfforts: ['high'], errorStateHolding: true });
+    fixture.live.setModel.mockRejectedValueOnce(new Error('switch refused'));
+    await expect(fixture.apply({ effort: 'high', fastMode: false },
+      { applyingUserSelectionOnSend: false })).rejects.toThrow();
+    expect(fixture.releaseErrorHold).not.toHaveBeenCalled();
+  });
+
+  it('keeps the next send boundary while the live session is running', async () => {
+    const fixture = deadlockFixture({ rowEffort: 'high', targetEfforts: ['high'], errorStateHolding: true });
+    fixture.live.isTurnRunning = () => true;
+    await expect(fixture.apply({ effort: 'high', fastMode: false },
+      { applyingUserSelectionOnSend: false })).resolves.toMatchObject({ deferred: true, pendingUntilSend: true });
+    expect(fixture.releaseErrorHold).not.toHaveBeenCalled();
   });
 
   it('still stages the switch for the next send outside an error state', async () => {

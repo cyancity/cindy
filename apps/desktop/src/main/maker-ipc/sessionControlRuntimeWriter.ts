@@ -5,7 +5,7 @@ import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
-import { performSessionAgentSwitch } from './sessionAgentSwitchHandler.js';
+import { applyPendingAgentSwitchIfIdle, performSessionAgentSwitch } from './sessionAgentSwitchHandler.js';
 import type { SessionControlServiceDeps, SessionRuntimeSetResult } from './sessionControlService.js';
 import { captureSessionRuntimeControlOwnerEpoch, getSessionRuntimeControlSnapshot,
   mergeSessionRuntimeProfilePatch, resolveSessionRuntimeAxes, type SessionRuntimeProfile } from './sessionRuntimeControl.js';
@@ -62,6 +62,7 @@ type RuntimeWriter<Kind extends EngineKind> = (
 
 type RuntimeRoutePorts<Kind extends EngineKind> = Pick<SessionRuntimeSelectionPorts,
   'agentSwitchPending' | 'agentSwitchDeps' | 'assertModelRouteUsable' | 'getDesktopProviderService'> & {
+  captureErrorHoldRelease?: (sessionId: string) => (() => void) | undefined;
   keepSessionTaskChoice: ReturnType<typeof createKeepSessionTaskChoice>;
   readSessionRuntimeProfiles: ReturnType<typeof createReadSessionRuntimeProfiles>;
   readAcpSessionRuntimeProfiles?: (sessionId: string) => Promise<{ effective: ToolRuntimeProfile<Kind> } | null>;
@@ -263,7 +264,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
       pendingMutation: control.pending,
     };
   };
-  return async (input) => {
+  const write: RuntimeWriter<Kind> = async (input) => {
     const requestedModelGroup = input.patch.modelGroup?.trim() || undefined;
     if (requestedModelGroup) {
       if (
@@ -296,5 +297,30 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
       });
     }
     return writeConcrete(input);
+  };
+  return input => {
+    const { targetSessionId: id, patch } = input;
+    if (![patch.modelGroup, patch.model, patch.providerId, patch.harness, patch.agentDeviceId].some(value => value !== undefined)
+        || !ports.captureErrorHoldRelease?.(id)) return write(input);
+    return withSendToSessionLock(id, async () => {
+      const release = ports.captureErrorHoldRelease?.(id);
+      const result = await write(input);
+      if (!release || !result.ok) return result;
+      if (result.status === 'applied') {
+        release();
+        return result;
+      }
+      if (result.effectiveBoundary !== 'next_send' || !agentSwitchPending.get(id)) return result;
+      await applyPendingAgentSwitchIfIdle(agentSwitchDeps, id, {
+        bootstrapAfterSwitch: true, expectedRevision: agentSwitchPending.revision?.(id),
+      });
+      const landed = await readSessionRuntimeProfiles(id);
+      if (!landed || landed.pendingMutation || agentSwitchPending.get(id)) return result;
+      release();
+      return {
+        ok: true, status: 'applied', generation: landed.control.generation, effectiveProfile: landed.effective,
+        pendingMutation: null, ...(result.modelGroup ? { modelGroup: result.modelGroup } : {}),
+      };
+    });
   };
 }

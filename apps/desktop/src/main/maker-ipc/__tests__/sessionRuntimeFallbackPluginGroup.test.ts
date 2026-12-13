@@ -321,6 +321,7 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
       retrySameSource: false,
       hasImages: false,
     });
+    expect(getSessionRuntimeControlSnapshot('s-builtin-to-acp').coolingRoutes).toEqual(['codex\u0000openai\u0000gpt-5.4']);
     expect(result).toMatchObject({
       outcome: 'switched',
       sourceSwitch: { from: 'GPT-5.4', to: 'DeepSeek V4 · DSH' },

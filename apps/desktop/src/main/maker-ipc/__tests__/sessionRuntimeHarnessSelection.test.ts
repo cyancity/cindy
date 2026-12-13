@@ -93,6 +93,28 @@ const request = {
 };
 
 describe('runtime harness selection', () => {
+  it('releases the host queue only after a model group is bound and never on failure or an axis change', async () => {
+    const h = setup();
+    const release = vi.fn();
+    const applyModelGroup = vi.fn(async () => ({
+      ok: true as const, status: 'applied' as const, generation: 1, effectiveProfile: h.effective, pendingMutation: null,
+    }));
+    const writer = createSessionControlRuntimeWriter({
+      agentSwitchPending: h.pending,
+      captureErrorHoldRelease: () => release,
+      applyModelGroup,
+      readSessionRuntimeProfiles: async () => null,
+    } as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
+    const input = { targetSessionId: 'held', patch: { modelGroup: 'route' } };
+    await expect(writer(input)).resolves.toMatchObject({ status: 'applied' });
+    expect(release).toHaveBeenCalledOnce();
+    expect(applyModelGroup).toHaveBeenCalledBefore(release);
+    applyModelGroup.mockRejectedValueOnce(new Error('failed to bind'));
+    await expect(writer(input)).rejects.toThrow('failed to bind');
+    await writer({ targetSessionId: 'held', patch: { fastMode: true } });
+    expect(release).toHaveBeenCalledOnce();
+  });
+
   it.each(['other-computer', 'share:provider', null])('preserves location %s through staging and pending projection', async agentDeviceId => {
     const h = setup(true);
     if (agentDeviceId === null) {

@@ -1234,6 +1234,7 @@ export function createInputQueue(deps) {
         return coordinator.cancelUsageLimitWait(id);
       },
       refreshQueuedRoute: (id, route) => coordinator.refreshQueuedRoute(id, route),
+      captureErrorHoldRelease: id => coordinator.captureErrorHoldRelease(id),
       noteContextRecoveryRebuilt: id => executor.noteRecoveryRebuilt(id),
       wakeSession: (id, reason) => coordinator.wakeSession(id, reason),
       refreshTailRecovery: id => coordinator.refreshTailRecovery(id),

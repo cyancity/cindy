@@ -1948,6 +1948,23 @@ describe('model group session bindings', () => {
     expect(saveDeferredRouteChoice).toHaveBeenCalledTimes(1);
   });
 
+  it('reports an immediately applied route without a deferred receipt', async () => {
+    const sampleRoute = route('order');
+    modelGroupStore.writeModelGroupsConfig({ routes: [sampleRoute] });
+    const handlers = createModelGroupHandlers({
+      readTaskAccount: () => undefined,
+      runtime: () => ({} as never),
+      isDeviceLink: () => false,
+      deviceLinkOrigin: () => undefined,
+      readSessionTarget: async () => ({ status: 'active', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' }),
+      saveDeferredRouteChoice: async () => 'applied' as const,
+      routeNotePorts: {} as never,
+    });
+    await expect(handlers.bindSession({
+      sessionId: 'held', selection: { type: 'route', id: sampleRoute.id }, deferSelection: {},
+    })).resolves.toBeUndefined();
+  });
+
   it('stages a route for an archived task and refuses only a deleted or missing one', async () => {
     const sampleRoute = route('order');
     modelGroupStore.writeModelGroupsConfig({ routes: [sampleRoute] });

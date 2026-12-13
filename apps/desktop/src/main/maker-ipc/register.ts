@@ -12996,6 +12996,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }, knownChoice);
   };
   readPendingModelGroupTarget = (sessionId) => projectPendingModelGroupTarget(agentSwitchPending.get(sessionId));
+  const captureErrorHoldRelease = (sessionId: string) => {
+    const idle = () => !isSessionInTurn(sessionId) && !maker.getSession(sessionId)?.isTurnRunning();
+    const release = idle() ? agentInputCoordinatorHolder?.captureErrorHoldRelease(sessionId) : undefined;
+    return release ? () => { if (idle()) release(); } : undefined;
+  };
+  const cancelRouteRecoveryUnlessHeld = (sessionId: string) => {
+    providerGroupService?.noteUserAction(sessionId);
+    if (captureErrorHoldRelease(sessionId)) return;
+    usageLimitAutoResume.noteUserAction(sessionId);
+    networkRecoveryAutoResume.noteUserAction(sessionId);
+    agentInputCoordinatorHolder?.cancelUsageLimitWait(sessionId);
+  };
   registerModelGroupPendingSelection({
     readPendingSessionTarget: readPendingModelGroupTarget,
     markPendingModelGroupPick: (sessionId, pickedKey) => agentSwitchPending.markModelGroupPick(sessionId, pickedKey),
@@ -13018,12 +13030,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       clearPendingCredentialSwitchForSession(sessionId, { wake: false });
       recordUserSessionRuntimeMutation(sessionId, { preserveEffective: true });
       agentSwitchPending.forget(sessionId);
-      usageLimitAutoResume.noteUserAction(sessionId);
-      networkRecoveryAutoResume.noteUserAction(sessionId);
-      providerGroupService?.noteUserAction(sessionId);
-      agentInputCoordinatorHolder?.cancelUsageLimitWait(sessionId);
+      const release = captureErrorHoldRelease(sessionId);
+      cancelRouteRecoveryUnlessHeld(sessionId);
       broadcastSessionPatched(sessionId, { agentSwitchIntent: null, agentSwitchIntentCanceled: true });
       try {
+        if (release) {
+          await runDesktopModelGroupBeforeSend(sessionId, { bootstrapAfterSwitch: true });
+          if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
+          if (!(await modelChoiceStore.read(sessionId))) {
+            release();
+            await broadcastSessionRuntimeProjection(sessionId);
+            return 'applied' as const;
+          }
+        }
         await broadcastSessionRuntimeProjection(sessionId);
       } finally {
         if (sessionRuntimeControlOwnerEpochMatches(owner)) wakeSessionInputAfterCredentialSwitch(sessionId);
@@ -21280,10 +21299,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const keepSessionTaskChoice = createKeepSessionTaskChoice({
     reconcileBotModelRoute, updateScheduledPreference,
     onExplicitRouteSelected: (sessionId) => {
-      usageLimitAutoResume.noteUserAction(sessionId);
-      networkRecoveryAutoResume.noteUserAction(sessionId);
-      providerGroupService?.noteUserAction(sessionId);
-      agentInputCoordinatorHolder?.cancelUsageLimitWait(sessionId);
+      cancelRouteRecoveryUnlessHeld(sessionId);
       cancelPendingRemoteStart(sessionId, new Error(PROVIDER_GROUP_SUPERSEDED_ERROR));
     },
   });
@@ -21424,6 +21440,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     setSessionPermissionMode: ({ sessionId, mode, beforeMutation }) => commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
     setSessionRuntime: createSessionControlRuntimeWriter({
+      captureErrorHoldRelease,
       agentSwitchPending, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService,
       keepSessionTaskChoice, readSessionRuntimeProfiles,
       readAcpSessionRuntimeProfiles: (id) => readAcpSessionRuntimeProfiles(id, sid => maker.getSession(sid)),
@@ -26916,7 +26933,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     captureSharedTaskSettingGuard,
     registerPendingCredentialSwitchForSession,
     agentInputCoordinatorHolder,
-    cancelUsageLimitAutoResumeTimer: (sessionId: string) => usageLimitAutoResume.noteUserAction(sessionId),
     getSessionDbAgentKind,
     broadcastSessionPatched,
     persistSessionFields,
@@ -26977,10 +26993,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     apply: (sessionId, model, providerId, revision, selection) => {
       if (typeof sessionId === 'string') {
         agentInputCoordinatorHolder?.cancelLiveQuotaRecovery(sessionId);
-        usageLimitAutoResume.noteUserAction(sessionId);
-        networkRecoveryAutoResume.noteUserAction(sessionId);
-        providerGroupService?.noteUserAction(sessionId);
-        agentInputCoordinatorHolder?.cancelUsageLimitWait(sessionId);
+        cancelRouteRecoveryUnlessHeld(sessionId);
       }
       return handleSetModel(sessionId, model, providerId, revision, selection, { source: 'user' });
     },

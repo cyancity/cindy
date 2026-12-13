@@ -225,6 +225,7 @@ export interface HostRuntimeSelectionDeps {
     retryTurnSettlement(sessionId: string): void;
     wakeSession: AgentInputCoordinator['wakeSession'];
     refreshQueuedRoute: AgentInputCoordinator['refreshQueuedRoute'];
+    captureErrorHoldRelease?: AgentInputCoordinator['captureErrorHoldRelease'];
     cancelUsageLimitWait(sessionId: string): void;
     discardWorkingDirectoryRecovery(sessionId: string): void;
     startPorts(): HostRuntimeStartPorts;
@@ -247,7 +248,7 @@ export interface HostRuntimeSelectionDeps {
 }
 
 export const HOST_RUNTIME_SELECTION_QUEUE_MEMBERS = [
-  'contextRecoveryRollover', 'sessionDbAgentKind', 'isTurnRunning', 'wakeSession', 'refreshQueuedRoute',
+  'contextRecoveryRollover', 'sessionDbAgentKind', 'isTurnRunning', 'wakeSession', 'refreshQueuedRoute', 'captureErrorHoldRelease',
   'cancelUsageLimitWait', 'discardWorkingDirectoryRecovery', 'startPorts', 'recordRuntimeControlError', 'canSettleTurnControls', 'retryTurnSettlement', 'isHeldForDesktop',
   'profileRouteStartupSignal',
 ] as const satisfies readonly (keyof HostRuntimeSelectionDeps['inputQueue'])[];
@@ -366,8 +367,14 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     (sessionId, model, providerId, selection, options) =>
       handleSetModel(sessionId, model, providerId, undefined, selection, options);
   const canApplyAutomaticRuntimeSelection = createCanApplyAutomaticRuntimeSelection(explicitPorts<Parameters<typeof createCanApplyAutomaticRuntimeSelection>[0]>({ agentSwitchPending: pendingSwitches }));
-  const coordinatorRoute: Pick<AgentInputCoordinator, 'refreshQueuedRoute'> = {
+  const captureErrorHoldRelease = (sessionId: string) => {
+    const idle = () => !isSessionInTurn(sessionId) && !deps.inputQueue.isTurnRunning(sessionId);
+    const release = idle() ? deps.inputQueue.captureErrorHoldRelease?.(sessionId) : undefined;
+    return release ? () => { if (idle()) release(); } : undefined;
+  };
+  const coordinatorRoute: Pick<AgentInputCoordinator, 'refreshQueuedRoute' | 'captureErrorHoldRelease'> = {
     refreshQueuedRoute: (...args) => deps.inputQueue.refreshQueuedRoute(...args),
+    captureErrorHoldRelease,
   };
   const coordinatorWake: Pick<AgentInputCoordinator, 'wakeSession'> = {
     wakeSession: (...args) => deps.inputQueue.wakeSession(...args),
@@ -1063,7 +1070,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const keepSessionTaskChoice = createKeepSessionTaskChoice({
     reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
     updateScheduledPreference,
-    onExplicitRouteSelected: sessionId => deps.inputQueue.cancelUsageLimitWait(sessionId),
+    onExplicitRouteSelected: sessionId => { if (!captureErrorHoldRelease(sessionId)) deps.inputQueue.cancelUsageLimitWait(sessionId); },
   });
   function writeTaskRuntime<Kind extends EngineKind = AgentKind>(
     input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0],
@@ -1076,6 +1083,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           ...ports(), rehydrateColdPiRuntimeForWindowVerification: bindColdPiRehydration(bindRehydrated),
         }));
         const write = createSessionControlRuntimeWriter<Kind>(explicitPorts<Parameters<typeof createSessionControlRuntimeWriter<Kind>>[0]>({
+          captureErrorHoldRelease,
           agentSwitchPending: pendingSwitches, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService: providerService,
           keepSessionTaskChoice, readSessionRuntimeProfiles,
           readAcpSessionRuntimeProfiles: readAcpProfile,
@@ -1334,7 +1342,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     ) => persistAgentPlanModeChangeWith(explicitPorts<Parameters<typeof persistAgentPlanModeChangeWith>[0]>({ ...ports, persistSessionFields, log: deps.log }), session, event),
     setModel(sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown,
       settings?: Pick<InternalRuntimeSelectionOptions, 'useStoredRoute'>) {
-      deps.inputQueue.cancelUsageLimitWait(sessionId);
+      if (!captureErrorHoldRelease(sessionId)) deps.inputQueue.cancelUsageLimitWait(sessionId);
       const options: InternalRuntimeSelectionOptions = {
         source: 'user', useStoredRoute: settings?.useStoredRoute,
         assertSelectionCurrent: getDeviceLinkInvokeContext()?.assertSessionModelSelectionAccess,

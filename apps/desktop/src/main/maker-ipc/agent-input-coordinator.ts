@@ -9702,29 +9702,24 @@ export class AgentInputCoordinator {
     return this.getProjection(sessionId);
   }
 
-  releaseErrorHoldForUserAction(sessionId: string): boolean {
+  captureErrorHoldRelease(sessionId: string): (() => void) | undefined {
     const state = this.states.get(sessionId);
-    if (!state || state.activeTurn !== null) return false;
+    if (!state || state.activeTurn !== null || !state.recovery) return;
     const recovery = state.recovery;
-    if (!recovery) return false;
-    const usageWaiting = Boolean(state.usageLimitWait && state.usageLimitWait.recovery === recovery);
-    const accountLimited = this.accountLimitRecoveries.has(recovery);
-    if (recovery.kind !== 'queue-head' && !usageWaiting && !accountLimited) return false;
-    this.cancelPreparedAutoResume(sessionId, state);
-    if (state.networkRecoveryWait?.recovery === recovery) state.networkRecoveryWait = null;
-    state.usageLimitWait = null;
-    state.providerGroupSwitchHold = null;
-    state.autoResumePending = null;
-    state.autoResumeAttemptToken = null;
-    state.error = null;
-    clearErrorProjectionSignals(state);
-    state.stickyError = null;
-    state.recovery = null;
-    this.accountLimitRecoveries.delete(recovery);
-    this.noteUserAction(sessionId);
-    this.emit(sessionId);
-    this.scheduleDrain(sessionId, 'user-action-release-error-hold');
-    return true;
+    const wait = state.usageLimitWait;
+    if (recovery.kind !== 'queue-head' && !isUsageLimitWaitLive(state)) return;
+    return () => {
+      if (this.states.get(sessionId) !== state || state.activeTurn !== null ||
+          state.recovery !== recovery || state.usageLimitWait !== wait) return;
+      this.cancelPreparedAutoResume(sessionId, state);
+      this.clearTurnRecoveryForNewInput(state);
+      if (recovery.kind === 'queue-head') this.clearErrorUnlessQueueHeadBlocked(state, recovery.clientId);
+      cancelSessionUsageWait(state);
+      state.providerGroupSwitchHold = null;
+      this.noteUserAction(sessionId);
+      this.emit(sessionId);
+      this.scheduleDrain(sessionId, 'user-route-change');
+    };
   }
 
   promoteUsageLimitCandidateToNetworkRecovery(sessionId: string, usageToken: number): number | null {
