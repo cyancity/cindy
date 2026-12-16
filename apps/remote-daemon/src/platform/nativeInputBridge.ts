@@ -131,6 +131,7 @@ export class NativeInputBridge {
         env: this.env,
         timeout: 5000,
         maxBuffer: 1024,
+        windowsHide: true,
       });
       return stdout.trim() === 'ready';
     } catch {
@@ -145,6 +146,7 @@ export class NativeInputBridge {
       const { stdout } = await execFileAsync(bin, ['--lock-state'], {
         timeout: 5000,
         maxBuffer: 1024,
+        windowsHide: true,
       });
       const val = stdout.trim();
       return val === 'locked' || val === 'unlocked' ? val : 'unavailable';
@@ -163,6 +165,7 @@ export class NativeInputBridge {
         timeout: 7000,
         maxBuffer: 1024,
         signal,
+        windowsHide: true,
       }));
     } catch (err) {
       stdout = String((err as { stdout?: unknown }).stdout ?? '');

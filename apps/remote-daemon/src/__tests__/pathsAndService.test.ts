@@ -100,7 +100,12 @@ describe('remote-daemon paths and install boundaries', () => {
     const state = "C:\\Users\\O''Connor\\AppData\\Local\\CindyGlobal\\remote-daemon\\state";
     expect(win.content).toContain(`New-ScheduledTaskAction -Execute '${state}\\cindy-remote-launcher-v2.exe'`);
     expect(win.content).toContain(`$current.Execute -eq '${state}\\cindy-remote-launcher.exe' -and $current.Arguments -eq $action.Arguments`);
-    expect(win.content).toContain("$current.Execute -eq 'C:\\Program Files\\nodejs\\node.exe' -and $current.Arguments -eq");
+    expect(win.content).toContain("$current.Execute -eq 'C:\\Program Files\\nodejs\\node.exe' -or $legacyNode");
+    expect(win.content).toContain("$legacyNode = $current.Execute -match '\\\\node\\.exe$'");
+    // 隐藏任务 + 不重启正在运行的实例：注册脚本必须在 State 非 Running 时才 Start（win-console-fix）
+    expect(win.content).toContain('-Hidden');
+    expect(win.content).toContain(").State -ne 'Running')");
+    expect(win.content).toMatch(/if \(\(Get-ScheduledTask[\s\S]*?\) \{\s*Start-ScheduledTask/);
     expect(win.content).toContain('-Argument \'"C:\\Program Files\\nodejs\\node.exe" ');
     expect(win.content).toContain('-LogonType Interactive -RunLevel Limited');
     expect(win.content).toContain('-RestartCount 999');

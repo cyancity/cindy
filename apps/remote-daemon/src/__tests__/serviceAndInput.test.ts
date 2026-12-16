@@ -445,3 +445,33 @@ rl.on('line', () => {
     }
   });
 });
+
+describe('Windows hidden-console regression (win-console-fix)', () => {
+  it('daemon dispatch exec/spawn paths pass windowsHide so remote task dispatch never pops a console', async () => {
+    const inputBridge = await fs.readFile(
+      new URL('../platform/nativeInputBridge.ts', import.meta.url), 'utf8');
+    // canControl / readLockState / lockScreen / serve spawn 全部必须隐藏窗口
+    const calls = inputBridge.match(/execFileAsync\(|spawn\(bin, spawnArgs/g) ?? [];
+    const hiddenCount = (inputBridge.match(/windowsHide:\s*true/g) ?? []).length;
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    expect(hiddenCount).toBeGreaterThanOrEqual(4);
+    // 每一处 execFileAsync 与 serve spawn 的选项块内必须带 windowsHide
+    for (const m of inputBridge.matchAll(/execFileAsync\(bin,[\s\S]{0,260}?\}\)/g)) {
+      expect(m[0]).toContain('windowsHide: true');
+    }
+
+    const adapter = await fs.readFile(
+      new URL('../platform/defaultAdapter.ts', import.meta.url), 'utf8');
+    expect(adapter).toContain("execFileAsync(binary, ['--check'], { timeout: 5000, windowsHide: true })");
+
+    // 参照：serviceManager 的注册/卸载 PowerShell 通道继续隐藏
+    const manager = await fs.readFile(
+      new URL('../service/serviceManager.ts', import.meta.url), 'utf8');
+    expect(manager).toContain('windowsHide: true');
+
+    // 参照：supervisor 对下游 daemon spawn 继续隐藏
+    const supervisor = await fs.readFile(
+      new URL('../service/supervisor.ts', import.meta.url), 'utf8');
+    expect(supervisor).toContain('windowsHide: true');
+  });
+});

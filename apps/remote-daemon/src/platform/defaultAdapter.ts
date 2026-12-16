@@ -305,7 +305,7 @@ export function createDefaultPlatformAdapter(
       if (platform === 'darwin') {
         const binary = resolveMacCapture();
         if (!binary) return false;
-        return execFileAsync(binary, ['--check'], { timeout: 5000 }).then(() => true, () => false);
+        return execFileAsync(binary, ['--check'], { timeout: 5000, windowsHide: true }).then(() => true, () => false);
       }
       if (platform === 'win32') {
         if (!mediaBinaryPath || !fs.existsSync(mediaBinaryPath)) return false;

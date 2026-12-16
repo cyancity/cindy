@@ -154,7 +154,8 @@ if ($MigrateOnly) {
     $task = Get-ScheduledTask -TaskPath '\\' -TaskName ${psSingleQuote(serviceName, 'serviceName')} -ErrorAction Stop
     if (!$task -or @($task.Actions).Count -ne 1) { return }
     $current = $task.Actions[0]
-    $directNode = $current.Execute -eq ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -and $current.Arguments -eq ${psSingleQuote(taskArg, 'taskArg')}
+    $legacyNode = $current.Execute -match '\\\\node\\.exe$' -and $current.Arguments -eq ${psSingleQuote(taskArg, 'taskArg')}
+    $directNode = ($current.Execute -eq ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -or $legacyNode) -and $current.Arguments -eq ${psSingleQuote(taskArg, 'taskArg')}
     $previousLauncher = $current.Execute -eq ${psSingleQuote(previousLauncher, 'previousLauncher')} -and $current.Arguments -eq $action.Arguments
     if ($directNode -or $previousLauncher) {
       Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Action $action | Out-Null
@@ -169,9 +170,11 @@ if ($MigrateOnly) {
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 3650)
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 3650) -Hidden
 Register-ScheduledTask -TaskName ${psSingleQuote(serviceName, 'serviceName')} -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-Start-ScheduledTask -TaskName ${psSingleQuote(serviceName, 'serviceName')}
+if ((Get-ScheduledTask -TaskName ${psSingleQuote(serviceName, 'serviceName')} -ErrorAction Stop).State -ne 'Running') {
+  Start-ScheduledTask -TaskName ${psSingleQuote(serviceName, 'serviceName')}
+}
 `;
   return {
     platform,
