@@ -27,6 +27,7 @@ export function MainListScopeHeader({
   pluginHarnesses,
   hasRemoteDevices,
   fold = null,
+  hideHeaderRow = null,
   sectionToggle = null,
 }: {
   filter: UseSidebarFilterReturn;
@@ -39,6 +40,10 @@ export function MainListScopeHeader({
     Icon: LucideIcon;
     onClick: () => void;
     disabled: boolean;
+  } | null;
+  hideHeaderRow?: {
+    hidden: boolean;
+    onToggle: (hidden: boolean) => void;
   } | null;
   sectionToggle?: {
     collapsed: boolean;
@@ -94,6 +99,7 @@ export function MainListScopeHeader({
             ) : null}
             <div className={showReminder ? undefined : HEADER_HOVER_ACTION_CLASS}>
               <SidebarFilterPopover
+                hideHeaderRow={hideHeaderRow}
                 filter={filter}
                 allKnownProjects={allKnownProjects}
                 dialogueCount={dialogueCount}

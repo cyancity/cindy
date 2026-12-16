@@ -219,6 +219,10 @@ export interface SidebarPluginHarness {
 }
 
 export interface SidebarFilterPopoverProps {
+  hideHeaderRow?: {
+    hidden: boolean;
+    onToggle: (hidden: boolean) => void;
+  } | null;
   filter: UseSidebarFilterReturn;
   allKnownProjects: ProjectNodeData[];
   dialogueCount?: number;
@@ -510,6 +514,7 @@ function PluginHarnessMenuItem({
 }
 
 export function SidebarFilterPopover({
+  hideHeaderRow = null,
   filter,
   allKnownProjects,
   dialogueCount = 0,
@@ -746,6 +751,12 @@ export function SidebarFilterPopover({
       ? [{
           key: 'emptyProjects', Icon: Folder, checked: hideEmptyProjects,
           onToggle: () => setHideEmptyProjects(!hideEmptyProjects),
+        }]
+      : []),
+    ...(hideHeaderRow
+      ? [{
+          key: 'mainListHeaderRow', Icon: Folder, checked: hideHeaderRow.hidden,
+          onToggle: () => hideHeaderRow.onToggle(!hideHeaderRow.hidden),
         }]
       : []),
   ];

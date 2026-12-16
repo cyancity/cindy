@@ -40,6 +40,7 @@ export const DEVICE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.deviceGroupCollapsed
 export const DIALOGUE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.dialogueGroupCollapsed';
 export const PINNED_SECTION_COLLAPSED_KEY = 'cc-agent.sidebar.pinnedSectionCollapsed';
 export const MAIN_LIST_SECTION_COLLAPSED_KEY = 'cc-agent.sidebar.mainListSectionCollapsed';
+export const MAIN_LIST_HEADER_HIDDEN_KEY = 'cc-agent.sidebar.mainListHeaderHidden';
 export const PINNED_SORT_BY_KEY = 'cc-agent.sidebar.pinnedSortBy';
 export type PinnedSortBy = 'manual' | 'recency';
 export const DIALOGUE_GROUP_ALL_KEY = 'all';
@@ -735,6 +736,28 @@ export function loadMainListSectionCollapsed(): boolean {
   } catch (err) {
     log.warn('[useSidebarFilter] failed to read mainListSectionCollapsed:', err);
     return false;
+  }
+}
+
+export function loadMainListHeaderHidden(): boolean {
+  const storage = safeStorage();
+  if (!storage) return false;
+  try {
+    return storage.getItem(MAIN_LIST_HEADER_HIDDEN_KEY) === 'true';
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to read mainListHeaderHidden:', err);
+    return false;
+  }
+}
+
+export function persistMainListHeaderHidden(hidden: boolean): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    if (hidden) storage.setItem(MAIN_LIST_HEADER_HIDDEN_KEY, 'true');
+    else storage.removeItem(MAIN_LIST_HEADER_HIDDEN_KEY);
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist mainListHeaderHidden:', err);
   }
 }
 

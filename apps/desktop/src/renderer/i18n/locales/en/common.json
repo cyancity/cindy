@@ -20799,7 +20799,8 @@
         "taskCreated": "Sessions from other sessions",
         "teammates": "Buddy sessions",
         "im": "IM sessions",
-        "emptyProjects": "Empty projects"
+        "emptyProjects": "Empty projects",
+        "mainListHeaderRow": "Session list header row"
       },
       "filterCreatorsNone": "Hide all",
       "filterSelectedCreators": "{{count}} selected",
@@ -21361,7 +21362,9 @@
         "createdByTaskNamed": "Opened by session “{{title}}”",
         "createdByRemoteTask": "Opened by a session on {{device}}",
         "createdByRemoteTaskNamed": "Opened by “{{title}}” on {{device}}"
-      }
+      },
+      "mainListHideHeaderRow": "Hide session list header row",
+      "mainListShowList": "Show session list"
     },
     "rename": {
       "aiRename": "Rename with AI",

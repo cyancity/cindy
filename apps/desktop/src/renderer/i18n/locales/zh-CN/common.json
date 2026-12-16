@@ -20690,7 +20690,8 @@
         "taskCreated": "由其他任务创建的任务",
         "teammates": "伙伴的任务",
         "im": "IM 任务",
-        "emptyProjects": "空项目"
+        "emptyProjects": "空项目",
+        "mainListHeaderRow": "任务列表标题行"
       },
       "filterCreatorsNone": "都不显示",
       "filterSelectedCreators": "已选 {{count}} 位",
@@ -21227,7 +21228,9 @@
         "createdByTaskNamed": "由任务「{{title}}」创建",
         "createdByRemoteTask": "由 {{device}} 上的任务创建",
         "createdByRemoteTaskNamed": "由 {{device}} 上的任务「{{title}}」创建"
-      }
+      },
+      "mainListHideHeaderRow": "隐藏任务列表标题行",
+      "mainListShowList": "显示全部任务"
     },
     "rename": {
       "aiRename": "用 AI 重命名",

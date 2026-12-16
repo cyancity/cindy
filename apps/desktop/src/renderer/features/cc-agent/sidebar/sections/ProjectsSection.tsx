@@ -84,6 +84,8 @@ import {
   persistDialogueGroupCollapsedKeys,
   loadMainListSectionCollapsed,
   persistMainListSectionCollapsed,
+  loadMainListHeaderHidden,
+  persistMainListHeaderHidden,
   shouldLocateRevealMainList,
   DIALOGUE_GROUP_ALL_KEY,
   type VisibleProjectReorderMove,
@@ -389,6 +391,19 @@ export function ProjectsSection({
     }
     setMainListCollapsed((value) => !value);
   }, [locateReveal]);
+  const [mainListHeaderHidden, setMainListHeaderHidden] = useState(loadMainListHeaderHidden);
+  const changeMainListHeaderHidden = useCallback((hidden: boolean) => {
+    setMainListHeaderHidden(hidden);
+    persistMainListHeaderHidden(hidden);
+  }, []);
+  const [headerRevealed, setHeaderRevealed] = useState(false);
+  const mainListHeaderEffectiveHidden =
+    mainListEffectiveCollapsed && mainListHeaderHidden && !headerRevealed;
+  const revealHiddenHeader = useCallback(() => {
+    setHeaderRevealed(true);
+    setInstantReveal(true);
+    setLocateReveal(true);
+  }, []);
   const [makeCreateOpen, setMakeCreateOpen] = useState(false);
   const [expandedDeviceSections, setExpandedDeviceSections] = useState<ReadonlySet<string>>(
     new Set(),
@@ -1304,6 +1319,17 @@ export function ProjectsSection({
           <CindyMakeCreateDialog onOpenChange={setMakeCreateOpen} />
         </Suspense>
       )}
+      {mainListHeaderEffectiveHidden ? (
+        <button
+          type="button"
+          onClick={revealHiddenHeader}
+          aria-label={t('ccAgent.sidebar.mainListShowList')}
+          aria-expanded={false}
+          className="mx-3 flex h-2 items-center justify-center rounded-full text-transparent transition-colors hover:bg-[var(--sidebar-list-muted)]/30 focus-visible:bg-[var(--sidebar-list-muted)]/30"
+        >
+          <span className="sr-only">{t('ccAgent.sidebar.mainListShowList')}</span>
+        </button>
+      ) : (
       <MainListScopeHeader
         filter={filter}
         allKnownProjects={allKnownProjects}
@@ -1320,6 +1346,11 @@ export function ProjectsSection({
               }
             : null
         }
+        hideHeaderRow={
+          taskListMode === 'tasks'
+            ? { hidden: mainListHeaderHidden, onToggle: changeMainListHeaderHidden }
+            : null
+        }
         sectionToggle={
           taskListMode === 'tasks' && hasMainListContent
             ? {
@@ -1330,6 +1361,7 @@ export function ProjectsSection({
             : null
         }
       />
+      )}
       <SectionCollapse
         collapsed={mainListEffectiveCollapsed}
         className={instantReveal ? 'duration-0' : undefined}
